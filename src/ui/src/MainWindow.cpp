@@ -1,0 +1,159 @@
+#include "ui/MainWindow.h"
+
+#include "infra/db/Database.h"
+#include "infra/infer/InferenceWorker.h"
+#include "ui/ImageListModel.h"
+
+#include <QAbstractItemView>
+#include <QFileDialog>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPixmap>
+#include <QPushButton>
+#include <QSplitter>
+#include <QStatusBar>
+#include <QTableView>
+#include <QVBoxLayout>
+#include <QWidget>
+#include <filesystem>
+
+MainWindow::MainWindow(QWidget* parent)
+    : QMainWindow(parent)
+{
+    setWindowTitle(QStringLiteral("Vision Workbench"));
+    resize(1100, 700);
+
+    const std::filesystem::path dbPath = std::filesystem::current_path() / "data" / "vision.db";
+    std::filesystem::create_directories(dbPath.parent_path());
+    database_ = std::make_unique<Database>(dbPath);
+
+    setupUi();
+    setupInferenceThread();
+    model_->setRecords(database_->loadAll());
+    setStatus(JobStatus::Idle, QStringLiteral("Open an image to start."));
+}
+
+MainWindow::~MainWindow()
+{
+    inferenceThread_.quit();
+    inferenceThread_.wait();
+}
+
+void MainWindow::setupUi()
+{
+    auto* central = new QWidget(this);
+    auto* root = new QVBoxLayout(central);
+
+    auto* buttons = new QHBoxLayout();
+    openButton_ = new QPushButton(QStringLiteral("Open image"), central);
+    recognizeButton_ = new QPushButton(QStringLiteral("Recognize"), central);
+    recognizeButton_->setEnabled(false);
+    buttons->addWidget(openButton_);
+    buttons->addWidget(recognizeButton_);
+    buttons->addStretch();
+
+    auto* splitter = new QSplitter(Qt::Horizontal, central);
+    preview_ = new QLabel(QStringLiteral("No image"), splitter);
+    preview_->setAlignment(Qt::AlignCenter);
+    preview_->setMinimumSize(320, 320);
+    preview_->setStyleSheet(QStringLiteral("QLabel { background: #222; color: #ddd; }"));
+
+    tableView_ = new QTableView(splitter);
+    model_ = new ImageListModel(tableView_);
+    tableView_->setModel(model_);
+    tableView_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    tableView_->setSelectionMode(QAbstractItemView::SingleSelection);
+    tableView_->horizontalHeader()->setStretchLastSection(true);
+
+    splitter->addWidget(preview_);
+    splitter->addWidget(tableView_);
+    splitter->setStretchFactor(0, 3);
+    splitter->setStretchFactor(1, 2);
+
+    root->addLayout(buttons);
+    root->addWidget(splitter, 1);
+    setCentralWidget(central);
+
+    statusLabel_ = new QLabel(this);
+    statusBar()->addWidget(statusLabel_, 1);
+
+    connect(openButton_, &QPushButton::clicked, this, &MainWindow::onOpenImage);
+    connect(recognizeButton_, &QPushButton::clicked, this, &MainWindow::onRecognize);
+}
+
+void MainWindow::setupInferenceThread()
+{
+    worker_ = new InferenceWorker();
+    worker_->moveToThread(&inferenceThread_);
+
+    connect(&inferenceThread_, &QThread::finished, worker_, &QObject::deleteLater);
+    connect(this, &MainWindow::requestInitialize, worker_, &InferenceWorker::initialize);
+    connect(this, &MainWindow::requestInference, worker_, &InferenceWorker::startJob);
+    connect(worker_, &InferenceWorker::finished, this, &MainWindow::onInferenceFinished);
+    connect(worker_, &InferenceWorker::failed, this, &MainWindow::onInferenceFailed);
+
+    inferenceThread_.start();
+    emit requestInitialize();
+}
+
+void MainWindow::onOpenImage()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        QStringLiteral("Open image"),
+        {},
+        QStringLiteral("Images (*.png *.jpg *.jpeg *.bmp)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    currentPath_ = path;
+    loadPreview(path);
+    recognizeButton_->setEnabled(jobStatus_ != JobStatus::Running);
+    setStatus(JobStatus::Idle, path);
+}
+
+void MainWindow::onRecognize()
+{
+    if (currentPath_.isEmpty() || jobStatus_ == JobStatus::Running) {
+        return;
+    }
+    setStatus(JobStatus::Running, QStringLiteral("Inferring on worker thread..."));
+    recognizeButton_->setEnabled(false);
+    emit requestInference(currentPath_);
+}
+
+void MainWindow::onInferenceFinished(const RecognitionRecord& record)
+{
+    database_->insertResult(record);
+    model_->prepend(record);
+    setStatus(JobStatus::Idle, QStringLiteral("Done: %1").arg(record.label));
+    recognizeButton_->setEnabled(!currentPath_.isEmpty());
+}
+
+void MainWindow::onInferenceFailed(const QString& message)
+{
+    setStatus(JobStatus::Error, message);
+    recognizeButton_->setEnabled(!currentPath_.isEmpty());
+    QMessageBox::warning(this, QStringLiteral("Inference failed"), message);
+}
+
+void MainWindow::loadPreview(const QString& path)
+{
+    QPixmap pixmap(path);
+    if (pixmap.isNull()) {
+        preview_->setText(QStringLiteral("Failed to load preview"));
+        return;
+    }
+    preview_->setPixmap(pixmap.scaled(preview_->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+}
+
+void MainWindow::setStatus(JobStatus status, const QString& detail)
+{
+    jobStatus_ = status;
+    const QString text = detail.isEmpty()
+                             ? toString(status)
+                             : QStringLiteral("%1 | %2").arg(toString(status), detail);
+    statusLabel_->setText(text);
+}

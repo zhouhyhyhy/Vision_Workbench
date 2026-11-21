@@ -1,0 +1,53 @@
+#pragma once
+
+#include "domain/JobStatus.h"
+
+#include <QMainWindow>
+#include <QThread>
+#include <memory>
+
+class Database;
+class ImageListModel;
+class InferenceWorker;
+class QLabel;
+class QPushButton;
+class QTableView;
+struct RecognitionRecord;
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+
+public:
+    explicit MainWindow(QWidget* parent = nullptr);
+    ~MainWindow() override;
+
+signals:
+    void requestInitialize();
+    void requestInference(const QString& path);
+
+private slots:
+    void onOpenImage();
+    void onRecognize();
+    void onInferenceFinished(const RecognitionRecord& record);
+    void onInferenceFailed(const QString& message);
+
+private:
+    void setupUi();
+    void setupInferenceThread();
+    void loadPreview(const QString& path);
+    void setStatus(JobStatus status, const QString& detail = {});
+
+    QString currentPath_;
+    JobStatus jobStatus_ = JobStatus::Idle;
+
+    QLabel* preview_ = nullptr;
+    QLabel* statusLabel_ = nullptr;
+    QPushButton* openButton_ = nullptr;
+    QPushButton* recognizeButton_ = nullptr;
+    QTableView* tableView_ = nullptr;
+    ImageListModel* model_ = nullptr;
+
+    std::unique_ptr<Database> database_;
+    QThread inferenceThread_;
+    InferenceWorker* worker_ = nullptr;  // parent is nullptr; owned via deleteLater
+};
