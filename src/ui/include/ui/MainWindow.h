@@ -1,5 +1,6 @@
 #pragma once
 
+#include "domain/CancelToken.h"
 #include "domain/JobStatus.h"
 
 #include <QMainWindow>
@@ -28,7 +29,10 @@ signals:
 private slots:
     void onOpenImage();
     void onRecognize();
+    void onCancel();
+    void onInferenceProgress(int percent);
     void onInferenceFinished(const RecognitionRecord& record);
+    void onInferenceCancelled();
     void onInferenceFailed(const QString& message);
 
 private:
@@ -44,10 +48,15 @@ private:
     QLabel* statusLabel_ = nullptr;
     QPushButton* openButton_ = nullptr;
     QPushButton* recognizeButton_ = nullptr;
+    QPushButton* cancelButton_ = nullptr;
     QTableView* tableView_ = nullptr;
     ImageListModel* model_ = nullptr;
 
     std::unique_ptr<Database> database_;
+
+    // Declared before the thread: members are destroyed in reverse order,
+    // so the thread stops before the token it polls goes away.
+    CancelToken token_;
     QThread inferenceThread_;
     InferenceWorker* worker_ = nullptr;  // parent is nullptr; owned via deleteLater
 };

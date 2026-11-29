@@ -5,6 +5,7 @@
 #include "ui/ImageListModel.h"
 
 #include <QAbstractItemView>
+#include <QDebug>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -18,6 +19,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 #include <filesystem>
+#include "infra/infer/InferenceWorker.h"
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
@@ -37,8 +39,13 @@ MainWindow::MainWindow(QWidget* parent)
 
 MainWindow::~MainWindow()
 {
+    // Ask the worker to stop, then give it a bounded amount of time.
+    // Stage 1 only warns; stage 2 will add a proper shutdown protocol.
+    token_.cancel();
     inferenceThread_.quit();
-    inferenceThread_.wait();
+    if (!inferenceThread_.wait(3000)) {
+        qWarning() << "inference thread did not stop within 3s";
+    }
 }
 
 void MainWindow::setupUi()
@@ -49,9 +56,12 @@ void MainWindow::setupUi()
     auto* buttons = new QHBoxLayout();
     openButton_ = new QPushButton(QStringLiteral("Open image"), central);
     recognizeButton_ = new QPushButton(QStringLiteral("Recognize"), central);
+    cancelButton_ = new QPushButton(QStringLiteral("Cancel"), central);
     recognizeButton_->setEnabled(false);
+    cancelButton_->setEnabled(false);
     buttons->addWidget(openButton_);
     buttons->addWidget(recognizeButton_);
+    buttons->addWidget(cancelButton_);
     buttons->addStretch();
 
     auto* splitter = new QSplitter(Qt::Horizontal, central);
@@ -81,17 +91,20 @@ void MainWindow::setupUi()
 
     connect(openButton_, &QPushButton::clicked, this, &MainWindow::onOpenImage);
     connect(recognizeButton_, &QPushButton::clicked, this, &MainWindow::onRecognize);
+    connect(cancelButton_, &QPushButton::clicked, this, &MainWindow::onCancel);
 }
 
 void MainWindow::setupInferenceThread()
 {
-    worker_ = new InferenceWorker();
+    worker_ = new InferenceWorker(&token_);
     worker_->moveToThread(&inferenceThread_);
 
     connect(&inferenceThread_, &QThread::finished, worker_, &QObject::deleteLater);
     connect(this, &MainWindow::requestInitialize, worker_, &InferenceWorker::initialize);
     connect(this, &MainWindow::requestInference, worker_, &InferenceWorker::startJob);
+    connect(worker_, &InferenceWorker::progress, this, &MainWindow::onInferenceProgress);
     connect(worker_, &InferenceWorker::finished, this, &MainWindow::onInferenceFinished);
+    connect(worker_, &InferenceWorker::cancelled, this, &MainWindow::onInferenceCancelled);
     connect(worker_, &InferenceWorker::failed, this, &MainWindow::onInferenceFailed);
 
     inferenceThread_.start();
@@ -100,6 +113,10 @@ void MainWindow::setupInferenceThread()
 
 void MainWindow::onOpenImage()
 {
+    if (jobStatus_ == JobStatus::Running || jobStatus_ == JobStatus::Cancelling) {
+        return;
+    }
+
     const QString path = QFileDialog::getOpenFileName(
         this,
         QStringLiteral("Open image"),
@@ -110,18 +127,45 @@ void MainWindow::onOpenImage()
     }
     currentPath_ = path;
     loadPreview(path);
-    recognizeButton_->setEnabled(jobStatus_ != JobStatus::Running);
+    recognizeButton_->setEnabled(true);
     setStatus(JobStatus::Idle, path);
 }
 
 void MainWindow::onRecognize()
 {
-    if (currentPath_.isEmpty() || jobStatus_ == JobStatus::Running) {
+    if (currentPath_.isEmpty() || jobStatus_ == JobStatus::Running
+        || jobStatus_ == JobStatus::Cancelling) {
         return;
     }
+
+    // A previous job may have left the token set; start each job clean.
+    token_.reset();
     setStatus(JobStatus::Running, QStringLiteral("Inferring on worker thread..."));
+    openButton_->setEnabled(false);
     recognizeButton_->setEnabled(false);
+    cancelButton_->setEnabled(true);
     emit requestInference(currentPath_);
+}
+
+void MainWindow::onCancel()
+{
+    if (jobStatus_ != JobStatus::Running) {
+        return;
+    }
+
+    // Direct call on purpose: cancel() only touches an atomic flag.
+    // If it were a queued slot it would run after startJob() returns.
+    token_.cancel();
+    setStatus(JobStatus::Cancelling, QStringLiteral("Waiting for worker to stop..."));
+    cancelButton_->setEnabled(false);
+}
+
+void MainWindow::onInferenceProgress(int percent)
+{
+    if (jobStatus_ != JobStatus::Running) {
+        return;
+    }
+    setStatus(JobStatus::Running, QStringLiteral("%1%").arg(percent));
 }
 
 void MainWindow::onInferenceFinished(const RecognitionRecord& record)
@@ -129,13 +173,25 @@ void MainWindow::onInferenceFinished(const RecognitionRecord& record)
     database_->insertResult(record);
     model_->prepend(record);
     setStatus(JobStatus::Idle, QStringLiteral("Done: %1").arg(record.label));
+    openButton_->setEnabled(true);
     recognizeButton_->setEnabled(!currentPath_.isEmpty());
+    cancelButton_->setEnabled(false);
+}
+
+void MainWindow::onInferenceCancelled()
+{
+    setStatus(JobStatus::Idle, QStringLiteral("Cancelled."));
+    openButton_->setEnabled(true);
+    recognizeButton_->setEnabled(!currentPath_.isEmpty());
+    cancelButton_->setEnabled(false);
 }
 
 void MainWindow::onInferenceFailed(const QString& message)
 {
     setStatus(JobStatus::Error, message);
+    openButton_->setEnabled(true);
     recognizeButton_->setEnabled(!currentPath_.isEmpty());
+    cancelButton_->setEnabled(false);
     QMessageBox::warning(this, QStringLiteral("Inference failed"), message);
 }
 

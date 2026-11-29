@@ -1,13 +1,18 @@
 #include "infra/infer/InferenceWorker.h"
 
+#include "domain/CancelToken.h"
 #include "infra/infer/ModelEngine.h"
 
 #include <QImage>
-#include <exception>
-#include <utility>
 
-InferenceWorker::InferenceWorker(QObject* parent)
+#include <exception>
+#include <optional>
+#include <QThread>
+#include<QDebug>
+
+InferenceWorker::InferenceWorker(CancelToken* token, QObject* parent)
     : QObject(parent)
+    , token_(token)
 {
 }
 
@@ -25,6 +30,14 @@ void InferenceWorker::startJob(const QString& path)
         emit failed(QStringLiteral("Model engine is not ready."));
         return;
     }
+    if (!token_) {
+        emit failed(QStringLiteral("Cancel token is not set."));
+        return;
+    }
+    if (token_->isCancelled()) {
+        emit cancelled();
+        return;
+    }
 
     QImage image(path);
     if (image.isNull()) {
@@ -33,9 +46,21 @@ void InferenceWorker::startJob(const QString& path)
     }
 
     try {
-        const RecognitionRecord result = engine_->infer(path, image);
-        emit finished(result);
+        const std::optional<RecognitionRecord> result = engine_->infer(
+            path, image, *token_, [this](int percent) { 
+                qDebug() << QThread::currentThread() << __func__;
+                emit progress(percent); 
+            });
+
+        // Cancel wins if it was requested before the result is delivered.
+        if (!result || token_->isCancelled()) {
+            emit cancelled();
+            return;
+        }
+
+        emit finished(*result);
     } catch (const std::exception& ex) {
         emit failed(QString::fromUtf8(ex.what()));
     }
 }
+

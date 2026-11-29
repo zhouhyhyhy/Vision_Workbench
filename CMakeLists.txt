@@ -27,6 +27,7 @@ set(APP_SOURCES
 
 # AUTOMOC needs Q_OBJECT headers listed explicitly once they leave the .cpp directory.
 set(APP_HEADERS
+    src/domain/include/domain/CancelToken.h
     src/domain/include/domain/JobStatus.h
     src/domain/include/domain/RecognitionRecord.h
     src/ui/include/ui/MainWindow.h

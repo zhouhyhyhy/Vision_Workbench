@@ -40,20 +40,23 @@
 
 任务：
 
-- [ ] `git init`，提交一次，打 tag `baseline`
-- [ ] 跑一遍现有程序，填下面的基线表
+- [x] 仓库已存在；`baseline` tag 已打在 `8339658`（含原始项目与学习文档）
+- [x] 首轮数据：识别 3s、启动后 10 线程 / 8.6 MB / 263 句柄（独立运行）
+- [x] 推理中关闭耗时 = 3s（验证 `quit()` 不打断正在执行的槽）
+- [x] 隔离实验：原生 `QFileDialog` 把基线抬到 18 线程 / ~635 句柄；推理前后不变
+- [x] 空闲关闭耗时 = 32 ms（推理中 3s，差距来自 `wait()` 等当前槽）
 - [ ] VS 里打开：调试 → 窗口 → 线程 / 并行堆栈；调试 → 窗口 → 诊断工具
 - [ ] 读 `QThread` 文档里的 `start / quit / wait / isRunning / finished`，以及 `QObject::moveToThread`
 
-基线表（填进 `docs/NOTES.md`）：
+基线表（已填入 `docs/NOTES.md`，Debug / x64）：
 
 | 指标 | 值 |
 |---|---|
-| 单张识别耗时 | |
-| 进程线程数（空闲 / 推理中） | |
-| 私有字节（启动后） | |
-| 句柄数 | |
-| 关闭窗口耗时 | |
+| 单张识别耗时 | 3s |
+| 线程数（启动 / 开图后 / 识别中） | 10 / 18 / 18（推理不新增线程） |
+| 私有字节（启动 / 开图后 / 识别中） | 8.5 MB / ~23.5 MB / 23.5–25.5 MB |
+| 句柄数（启动 / 开图后 / 识别中） | 263 / ~635 / 633–639 |
+| 关闭窗口耗时（空闲 / 推理中） | 32 ms / 3s |
 
 > 观测工具见文末「工具速查」。
 
@@ -90,27 +93,28 @@ connect(this, &MainWindow::requestCancel, worker_, &InferenceWorker::cancel);
 
 ### 任务
 
-- [ ] 1.1 把 `CancelToken`（`docs/skeletons/CancelToken.h`）放进 `src/domain/include/domain/`，`MainWindow` 持有
-- [ ] 1.2 `ModelEngine::infer` 改成 10 步 × 80ms，每步检查 token；被取消返回 `std::nullopt`
-- [ ] 1.3 `InferenceWorker` 增加 `progress(int)` 和 `cancelled()`；检测到取消就发 `cancelled()` 并返回
-- [ ] 1.4 UI 加 Cancel 按钮；状态机 `Idle → Running → Cancelling → Idle`
-- [ ] 1.5 取消不弹 `QMessageBox`，只在状态栏显示；取消后恢复 Recognize 按钮
-- [ ] 1.6 析构改成：`token_.cancel(); inferenceThread_.quit(); inferenceThread_.wait(3000);`，超时 `qWarning`
-- [ ] 1.7 每个 worker 槽里 `qDebug() << QThread::currentThread() << __func__`
+- [x] 1.1 把 `CancelToken`（`docs/skeletons/CancelToken.h`）放进 `src/domain/include/domain/`，`MainWindow` 持有
+- [x] 1.2 `ModelEngine::infer` 改成 10 步，每步检查 token；被取消返回 `std::nullopt`（当前 `kStepMs=300` 便于手测）
+- [x] 1.2b 验收通过后把 `kStepMs` 改回 80（总时长 800ms）
+- [x] 1.3 `InferenceWorker` 增加 `progress(int)` 和 `cancelled()`；检测到取消就发 `cancelled()` 并返回
+- [x] 1.4 UI 加 Cancel 按钮；状态机 `Idle → Running → Cancelling → Idle`
+- [x] 1.5 取消不弹 `QMessageBox`，只在状态栏显示；取消后恢复 Recognize 按钮
+- [x] 1.6 析构改成：`token_.cancel(); inferenceThread_.quit(); inferenceThread_.wait(3000);`，超时 `qWarning`
+- [x] 1.7 每个 worker 槽里 `qDebug() << QThread::currentThread() << __func__`（目前在 `progress` 回调里，阶段 2 换 `LifetimeProbe`）
 
 目标接口见 `docs/skeletons/InferenceWorker.stage1.h`。
 
 ### 验收
 
-- **A1** 3 秒任务中途点 Cancel：≤150ms 内状态变 `Cancelling`，随后回 `Idle`；表格不新增行；无弹窗
-- **A2** 推理中拖动、缩放窗口，不卡顿
-- **A3** 推理中直接关窗口：进程退出，无 `QThread: Destroyed while thread is still running`，无崩溃
-- **A4** 快速连点 20 次 Recognize / Cancel：无崩溃、无重复行
-- **A5** 取消后立刻再点 Recognize：能正常开始并完成（token 已 `reset()`）
+- [x] **A1** 3 秒任务中途点 Cancel：≤150ms 内状态变 `Cancelling`，随后回 `Idle`；表格不新增行；无弹窗
+- [x] **A2** 推理中拖动、缩放窗口，不卡顿
+- [x] **A3** 推理中直接关窗口：进程退出，无 `QThread: Destroyed while thread is still running`，无崩溃
+- [x] **A4** 快速连点 20 次 Recognize / Cancel：无崩溃、无重复行
+- [x] **A5** 取消后立刻再点 Recognize：能正常开始并完成（token 已 `reset()`）
 
 ### 实验（先做实验，再改代码）
 
-- **E1** 故意把 Cancel 做成 queued 槽连接，点取消，观察任务仍然跑完。解释为什么。
+- **E1** 故意把 Cancel 做成 queued 槽连接，点取消，观察任务仍然跑完。解释为什么。（原理结论已写进 `NOTES.md` 阶段 1；实测数值待填）
 - **E2** 用 `QThread::requestInterruption()` 重写一版取消，比较代码量和可读性。
 - **E3** 把 `std::atomic<bool>` 换成普通 `bool`，Release 下多跑几次。可能“碰巧”还能取消——解释为什么它仍然是 UB。
 - **E4** `progress` 每 1ms 发一次，观察 UI 卡顿和事件队列；再改成 50ms 节流。
@@ -405,6 +409,7 @@ Application Verifier（Windows SDK 自带）：开启 Leaks / Handles / Heap，�
 
 ### 线程与内存观测
 
+- 采样脚本：双击 `tools\sample-threads.bat`，10 秒内点 Recognize，自动打印线程 / 句柄 / 内存并给出 min / max / avg
 - VS：线程窗口、并行堆栈、诊断工具快照
 - Process Explorer：加列 `Private Bytes`、`Handle Count`、`GDI Objects`
 - 任务管理器：线程数、句柄数
