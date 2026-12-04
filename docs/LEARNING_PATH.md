@@ -155,8 +155,8 @@ connect(this, &MainWindow::requestCancel, worker_, &InferenceWorker::cancel);
 
 ### 任务
 
-- [ ] 2.1 给 `InferenceWorker` 加 `WorkerState { Idle, Ready, Busy, Stopping }`，入口处断言状态
-- [ ] 2.2 `worker_` 改成 `QPointer<InferenceWorker>`，线程结束后置空；在注释里写清所有权
+- [x] 2.1 给 `InferenceWorker` 加 `WorkerState { Idle, Ready, Busy, Stopping }`，入口处断言状态
+- [x] 2.2 `worker_` 改成 `QPointer<InferenceWorker>`，线程结束后置空；在注释里写清所有权
 - [ ] 2.3 加 `shutdown()`：置 `Stopping`、拒绝新任务、发 `stopped`
 - [ ] 2.4 析构 / `closeEvent`：cancel → quit → `wait(2000)` → 超时 `qWarning` + 兜底（写清代价）
 - [ ] 2.5 在构造 / 析构里打日志：`qDebug() << this << QThread::currentThread()`
