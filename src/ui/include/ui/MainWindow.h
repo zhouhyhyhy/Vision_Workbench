@@ -3,9 +3,10 @@
 #include "domain/CancelToken.h"
 #include "domain/JobStatus.h"
 
+#include <memory>
 #include <QMainWindow>
 #include <QThread>
-#include <memory>
+#include <QPointer>
 
 class Database;
 class ImageListModel;
@@ -34,15 +35,18 @@ private slots:
     void onInferenceFinished(const RecognitionRecord& record);
     void onInferenceCancelled();
     void onInferenceFailed(const QString& message);
+    void onWorkerInitialized();
 
 private:
     void setupUi();
     void setupInferenceThread();
     void loadPreview(const QString& path);
     void setStatus(JobStatus status, const QString& detail = {});
+    void updateButtons();
 
     QString currentPath_;
     JobStatus jobStatus_ = JobStatus::Idle;
+    bool workerReady_ = false;
 
     QLabel* preview_ = nullptr;
     QLabel* statusLabel_ = nullptr;
@@ -58,5 +62,5 @@ private:
     // so the thread stops before the token it polls goes away.
     CancelToken token_;
     QThread inferenceThread_;
-    InferenceWorker* worker_ = nullptr;  // parent is nullptr; owned via deleteLater
+    QPointer<InferenceWorker> worker_ = nullptr;  // parent is nullptr; owned via deleteLater
 };

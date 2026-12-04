@@ -8,7 +8,13 @@
 
 class CancelToken;
 class ModelEngine;
-
+enum class WorkState
+{
+    Idle,//构造完成，engine还没建
+    Ready,//可以接任务
+    Busy,//正在跑
+    Stopping//正在关闭，拒绝新任务
+};
 // Lives in the inference QThread. Never touch widgets from here.
 class InferenceWorker : public QObject {
     Q_OBJECT
@@ -28,8 +34,11 @@ signals:
     void finished(const RecognitionRecord& result);
     void cancelled();
     void failed(const QString& message);
+private:
+    void runJob(const QString& path);
 
 private:
     CancelToken* token_ = nullptr;           // not owned
+    WorkState state_;
     std::unique_ptr<ModelEngine> engine_;    // created / destroyed on the worker thread
 };
