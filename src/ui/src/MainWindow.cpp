@@ -19,10 +19,14 @@
 #include <QVBoxLayout>
 #include <QWidget>
 #include <filesystem>
+#include <QCloseEvent>
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
 {
+    // Stage 2.5: the window must be created on the main thread.
+    qDebug() << "[main] MainWindow ctor" << this << "on" << QThread::currentThread();
+
     setWindowTitle(QStringLiteral("Vision Workbench"));
     resize(1100, 700);
 
@@ -38,13 +42,10 @@ MainWindow::MainWindow(QWidget* parent)
 
 MainWindow::~MainWindow()
 {
-    // Ask the worker to stop, then give it a bounded amount of time.
-    // Stage 1 only warns; stage 2 will add a proper shutdown protocol.
-    token_.cancel();
-    inferenceThread_.quit();
-    if (!inferenceThread_.wait(3000)) {
-        qWarning() << "inference thread did not stop within 3s";
-    }
+    // Stage 2.5: still the main thread, and closeEvent may already have run.
+    qDebug() << "[main] ~MainWindow" << this << "on" << QThread::currentThread();
+    shutdown();   // idempotent: closeEvent may already have called it
+    qDebug() << "[main] ~MainWindow done";
 }
 
 void MainWindow::setupUi()
@@ -120,6 +121,31 @@ void MainWindow::onWorkerInitialized()
                                    : currentPath_);
 }
 
+void MainWindow::shutdown()
+{
+    if (shutdownStarted_) {
+        return;                     // closeEvent and ~MainWindow both call this
+    }
+    shutdownStarted_ = true;
+
+    qDebug() << "shutdown: begin";
+    token_.cancel();
+    inferenceThread_.requestInterruption();
+    inferenceThread_.quit();
+
+    if (!inferenceThread_.wait(2000)) {
+        qWarning() << "worker did not stop within 2s; falling back to terminate()";
+        // Last resort. terminate() kills the thread at an arbitrary instruction:
+        // destructors are skipped, locks may stay held, state may be half-written.
+        // The alternative is worse here: inferenceThread_ is a value member, so
+        // ~QThread would call qFatal() and abort the whole process.
+        inferenceThread_.terminate();
+        inferenceThread_.wait(500);
+    } else {
+        qDebug() << "shutdown: worker stopped, worker_ isNull =" << worker_.isNull();
+    }
+}
+
 void MainWindow::updateButtons()
 {
     const bool busy = jobStatus_ == JobStatus::Running
@@ -128,6 +154,35 @@ void MainWindow::updateButtons()
     openButton_->setEnabled(!busy);
     recognizeButton_->setEnabled(workerReady_ && !currentPath_.isEmpty() && !busy);
     cancelButton_->setEnabled(jobStatus_ == JobStatus::Running);
+}
+
+void MainWindow::closeEvent(QCloseEvent* event)
+{
+    // Ask BEFORE shutdown(): shutdown() cancels the token as its very first
+    // step, so asking afterwards would already have cancelled the job even if
+    // the user then answers "No".
+    const bool busy = jobStatus_ == JobStatus::Running
+                   || jobStatus_ == JobStatus::Cancelling;
+
+    if (busy) {
+        const QMessageBox::StandardButton answer = QMessageBox::question(
+            this,
+            QStringLiteral("Job in progress"),
+            QStringLiteral("Inference is still running.\nCancel it and quit?"),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);   // default No: closing must not cancel by accident
+
+        if (answer != QMessageBox::Yes) {
+            qDebug() << "[main] closeEvent: user kept the job running";
+            event->ignore();
+            return;
+        }
+        qDebug() << "[main] closeEvent: user chose to cancel and quit";
+    }
+
+    shutdown();
+    event->accept();
+    QMainWindow::closeEvent(event);
 }
 
 void MainWindow::onOpenImage()

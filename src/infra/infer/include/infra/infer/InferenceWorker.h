@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QString>
 #include <memory>
+#include "domain/LifetimeProbe.h"
 
 class CancelToken;
 class ModelEngine;
@@ -34,11 +35,15 @@ signals:
     void finished(const RecognitionRecord& result);
     void cancelled();
     void failed(const QString& message);
+    void stopped();
 private:
     void runJob(const QString& path);
+    void enterStopping();
 
 private:
+    LifetimeProbe probe_{ "InferenceWorker" };
     CancelToken* token_ = nullptr;           // not owned
     WorkState state_;
     std::unique_ptr<ModelEngine> engine_;    // created / destroyed on the worker thread
+
 };

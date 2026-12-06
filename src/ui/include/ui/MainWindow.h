@@ -27,6 +27,9 @@ signals:
     void requestInitialize();
     void requestInference(const QString& path);
 
+protected:
+    virtual void closeEvent(QCloseEvent* event);
+
 private slots:
     void onOpenImage();
     void onRecognize();
@@ -36,6 +39,7 @@ private slots:
     void onInferenceCancelled();
     void onInferenceFailed(const QString& message);
     void onWorkerInitialized();
+    
 
 private:
     void setupUi();
@@ -43,10 +47,13 @@ private:
     void loadPreview(const QString& path);
     void setStatus(JobStatus status, const QString& detail = {});
     void updateButtons();
+    void shutdown();
+    
 
     QString currentPath_;
     JobStatus jobStatus_ = JobStatus::Idle;
     bool workerReady_ = false;
+    bool shutdownStarted_ = false;
 
     QLabel* preview_ = nullptr;
     QLabel* statusLabel_ = nullptr;

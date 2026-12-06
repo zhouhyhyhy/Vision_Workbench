@@ -13,11 +13,20 @@
 InferenceWorker::InferenceWorker(CancelToken* token, QObject* parent)
     : QObject(parent)
     , token_(token)
+    , state_(WorkState::Idle)
 {
-    state_ = WorkState::Idle;
+    // Stage 2.5: who creates the worker, and on which thread.
+    // Expectation: main thread, because moveToThread() has not run yet.
+    qDebug() << "[worker] ctor" << this << "on" << QThread::currentThread();
 }
 
-InferenceWorker::~InferenceWorker() = default;
+InferenceWorker::~InferenceWorker()
+{
+    // Stage 2.5: who destroys the worker.
+    // Expectation: the worker thread, because finished -> deleteLater and
+    // QThread flushes posted DeferredDelete events before it exits.
+    qDebug() << "[worker] dtor" << this << "on" << QThread::currentThread();
+}
 
 void InferenceWorker::initialize()
 {
@@ -28,7 +37,12 @@ void InferenceWorker::initialize()
 
 void InferenceWorker::startJob(const QString& path)
 {
-
+	// 新任务还接不接
+	if (QThread::currentThread()->isInterruptionRequested())
+	{
+		enterStopping();
+		return;
+	}
 	if (state_ == WorkState::Stopping)
 	{
         qDebug() << "startJob ignored:worker is stopping";
@@ -41,7 +55,16 @@ void InferenceWorker::startJob(const QString& path)
 	}
 	state_ = WorkState::Busy;
 	runJob(path);
-	state_ = WorkState::Ready;
+
+	// 推理结束，进入ready/stopping
+	if (QThread::currentThread()->isInterruptionRequested())
+	{
+		enterStopping();
+	}
+	else
+	{
+		state_ = WorkState::Ready;
+	}
    
 }
 
@@ -70,7 +93,6 @@ void InferenceWorker::runJob(const QString& path)
 	try {
 		const std::optional<RecognitionRecord> result = engine_->infer(
 			path, image, *token_, [this](int percent) {
-				qDebug() << QThread::currentThread() << __func__;
 				emit progress(percent);
 			});
 
@@ -85,6 +107,16 @@ void InferenceWorker::runJob(const QString& path)
 	catch (const std::exception& ex) {
 		emit failed(QString::fromUtf8(ex.what()));
 	}
+}
+
+void InferenceWorker::enterStopping()
+{
+	if (state_ == WorkState::Stopping) {
+		return;                        // 幂等：入口和出口可能都调
+	}
+	state_ = WorkState::Stopping;
+	qDebug() << "worker: entering Stopping";
+	emit stopped();
 }
 
 
